@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Reconnaissance de lettres arabes – AHCD</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 16px; color: #222; }
+  h1 { font-size: 1.5rem; }
+  .bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 20px 0; }
+  button { padding: 10px 22px; font-size: 1rem; border: 0; border-radius: 6px; background: #1f6feb; color: #fff; cursor: pointer; }
+  button:disabled { background: #999; cursor: default; }
+  #score { font-size: 1.2rem; font-weight: 600; margin: 16px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 10px; text-align: center; }
+  .card img { width: 96px; height: 96px; image-rendering: pixelated; background: #000; }
+  .card .pred { font-size: 2rem; margin: 4px 0; }
+  .card small { color: #666; word-break: break-all; }
+  .ok { border-color: #2da44e; background: #eefbf1; }
+  .ko { border-color: #cf222e; background: #fff0f0; }
+</style>
+</head>
+<body>
+<h1>Reconnaissance de lettres arabes manuscrites (modèle CNN – AHCD)</h1>
+<p>Sélectionnez le <b>dossier</b> qui contient les images, puis cliquez sur <b>Submit</b>.</p>
+
+<div class="bar">
+  <!-- webkitdirectory : on sélectionne un DOSSIER, pas des images individuelles -->
+  <input type="file" id="dossier" webkitdirectory directory>
+  <button id="submit" disabled>Submit</button>
+  <span id="info"></span>
+</div>
+<div id="score"></div>
+<div class="grid" id="resultats"></div>
+
+<script>
+const input = document.getElementById('dossier');
+const btn = document.getElementById('submit');
+const info = document.getElementById('info');
+let fichiers = [];
+
+input.addEventListener('change', () => {
+  fichiers = [...input.files].filter(f => /\.(png|jpe?g|bmp|gif)$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name));
+  info.textContent = fichiers.length + ' image(s) trouvée(s) dans le dossier';
+  btn.disabled = fichiers.length === 0;
+});
+
+// Transforme une image en matrice 32x32 de niveaux de gris (0..255)
+function versMatrice(fichier) {
+  return new Promise((ok, ko) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = 32; c.height = 32;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0, 32, 32);
+      const d = ctx.getImageData(0, 0, 32, 32).data;
+      const m = [];
+      for (let y = 0; y < 32; y++) {
+        const ligne = [];
+        for (let x = 0; x < 32; x++) {
+          const i = (y * 32 + x) * 4;
+          // gris = luminance ; un pixel transparent compte comme fond
+          const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          ligne.push(Math.round(d[i + 3] === 0 ? 0 : g));
+        }
+        m.push(ligne);
+      }
+      ok({ name: fichier.name, matrix: m, url: img.src });
+    };
+    img.onerror = ko;
+    img.src = URL.createObjectURL(fichier);
+  });
+}
+
+btn.addEventListener('click', async () => {
+  btn.disabled = true; info.textContent = 'Prédiction en cours…';
+  const images = await Promise.all(fichiers.map(versMatrice));
+  const rep = await fetch('/predict', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ images: images.map(({ name, matrix }) => ({ name, matrix })) })
+  });
+  const res = await rep.json();
+
+  const zone = document.getElementById('resultats');
+  zone.innerHTML = '';
+  let connus = 0, justes = 0;
+  res.forEach((r, i) => {
+    // si le nom du fichier contient "label_N", on connaît la vraie classe
+    const m = r.name.match(/label_(\d+)/);
+    let cls = '';
+    if (m) { connus++; if (+m[1] === r.label) { justes++; cls = 'ok'; } else cls = 'ko'; }
+    zone.insertAdjacentHTML('beforeend',
+      `<div class="card ${cls}"><img src="${images[i].url}"><div class="pred">${r.lettre}</div>
+       <div>classe ${r.label} – ${r.confiance}%</div><small>${r.name}</small></div>`);
+  });
+  document.getElementById('score').textContent = connus
+    ? `Accuracy : ${justes}/${connus} = ${(100 * justes / connus).toFixed(0)} %`
+    : `${res.length} image(s) classée(s)`;
+  info.textContent = ''; btn.disabled = false;
+});
+</script>
+</body>
+</html>
